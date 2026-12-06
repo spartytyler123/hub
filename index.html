@@ -896,7 +896,8 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
     if (location.hash === '#reset') { try { localStorage.removeItem('hub.link'); } catch (e) {} history.replaceState(null, '', location.pathname); }
     var link = null; try { link = localStorage.getItem('hub.link'); } catch (e) {}
     var m = link && link.match(VALID);
-    window.BOOT = m ? { api: 'https://script.google.com/macros/s/' + m[1] + '/exec', key: m[2], owner: false, shareUrl: link, mock: false }
+    window.BOOT = m ? { api: 'https://script.google.com/macros/s/' + m[1] + '/exec', key: m[2], owner: false, shareUrl: link, mock: false,
+                        relay: 'https://hub-relay-topaz.vercel.app/api/hub' || null }
                     : { needsSetup: true };
     window.HUB_VALID = VALID;
   })();
@@ -950,17 +951,18 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
   var PROBE_MS = 12000;
   function limitFor(name) { return /^(uploadPhoto|scanRecipe|importRecipe|saveRecipe)/.test(name) ? 90000 : READ_ONLY[name] && !pref('transport') ? PROBE_MS : 45000; }
 
-  function apiPost(name, args) {
+  function apiPost(name, args, url) {
     var ctrl = window.AbortController ? new AbortController() : null;
     var timedOut = false;
-    var timer = setTimeout(function () { timedOut = true; if (ctrl) ctrl.abort(); }, limitFor(name));
-    var req = fetch(BOOT.api, {
+    var ms = url ? (/^(uploadPhoto|scanRecipe|importRecipe|saveRecipe)/.test(name) ? 90000 : 30000) : limitFor(name);
+    var timer = setTimeout(function () { timedOut = true; if (ctrl) ctrl.abort(); }, ms);
+    var req = fetch(url || BOOT.api, {
       method: 'POST', redirect: 'follow', signal: ctrl ? ctrl.signal : undefined,
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // "simple" request: no CORS pre-check
       body: JSON.stringify({ k: BOOT.key, fn: name, args: args })
     });
     // without AbortController support, race against the timer instead
-    var guard = new Promise(function (_, reject) { setTimeout(function () { reject(new Error('timed out')); }, limitFor(name) + 50); });
+    var guard = new Promise(function (_, reject) { setTimeout(function () { reject(new Error('timed out')); }, ms + 50); });
     guard.catch(function () {}); // it only matters if it wins the race
     return Promise.race([req, guard]).then(function (r) {
       clearTimeout(timer);
@@ -991,7 +993,20 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
     return res.result;
   }
 
+  /**
+   * Home-screen app: go through the relay (iPhone home-screen apps can't reach Google's Apps Script
+   * server directly). If the relay itself can't be reached, reads fall back to the direct routes.
+   */
   function apiCall(name, args) {
+    if (!BOOT.relay) return directCall(name, args);
+    return apiPost(name, args, BOOT.relay).then(function (r) { NET.lastError = ''; return r; }, function (err) {
+      NET.lastError = 'Relay (' + name + '): ' + err.message;
+      if (navigator.onLine && isNetErr(err) && READ_ONLY[name]) return directCall(name, args);
+      throw err;
+    });
+  }
+
+  function directCall(name, args) {
     var mode = pref('transport');                     // 'post' | 'jsonp' | null (not known yet)
     var small = JSON.stringify(args).length <= JSONP_MAX;
     if (mode === 'jsonp' && small) return apiJsonp(name, args);
@@ -2823,7 +2838,7 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
         '<p class="hint">Open this on the tablet and on family phones. Anyone with it can see and edit the calendar, lists and recipes, so share it only with family.</p>' +
         (BOOT.api ? '<button type="button" class="btn ghost" data-act="relink" style="margin-top:8px;padding-left:0">Use a different link on this device</button>' +
           '<p class="hint" style="margin-top:14px"><b>Connection on this device:</b> ' +
-          ({ post: 'standard', jsonp: 'compatibility mode' }[pref('transport')] || 'not checked yet') +
+          (BOOT.relay ? 'through the relay' : ({ post: 'standard', jsonp: 'compatibility mode' }[pref('transport')] || 'not checked yet')) +
           ' · offline app ' + (navigator.serviceWorker && navigator.serviceWorker.controller ? 'on' : 'off') +
           (NET.lastError ? '<br><span style="color:var(--warn)">Last problem: ' + esc(NET.lastError) + '</span>' : '') + '</p>' +
           '<button type="button" class="btn ghost" data-act="resetconn" style="padding-left:0">Reset connection settings</button>' +
@@ -3227,6 +3242,12 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
     var tests = [
       ['1. A file from the app itself', function () { return fetch('manifest.webmanifest', { cache: 'no-store' }).then(function (r) { return 'HTTP ' + r.status; }); }],
       ['2. Google Fonts (another Google server)', function () { return fetch('https://fonts.googleapis.com/css2?family=Inter&display=swap', { cache: 'no-store' }).then(function (r) { return 'HTTP ' + r.status; }); }],
+      ['2b. Relay', function () {
+        var relay = window.BOOT && window.BOOT.relay;
+        if (!relay) throw new Error('no relay set up');
+        return fetch(relay, { method: 'POST', body: '{"fn":"ping"}', headers: { 'Content-Type': 'text/plain' } })
+          .then(function (r) { return r.text().then(function (t) { return 'HTTP ' + r.status + ', ' + t.slice(0, 40).replace(/[<>&]/g, ''); }); });
+      }],
       ['3. Google data server, first step only', function () {
         if (!exec) throw new Error('no family link saved on this device yet');
         return fetch(exec, { method: 'POST', redirect: 'manual', body: '{}', headers: { 'Content-Type': 'text/plain' } }).then(function (r) { return r.type + ' ' + r.status; });
