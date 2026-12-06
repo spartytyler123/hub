@@ -33,6 +33,11 @@
     .ghost { background: #ece3d5; color: #2a241d; }
     .err { color: #c1513a; font-size: 14px; min-height: 20px; margin-top: 10px; }
     .fine { font-size: 13px; color: #8b8073; margin-top: 18px; }
+    #frame.waiting { opacity: 0; }
+    .loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: #8b8073; font-size: 15px; }
+    .loading img { width: 72px; height: 72px; border-radius: 18px; animation: breathe 1.6s ease-in-out infinite; }
+    .loading a { color: #2b6a58; font-weight: 600; text-decoration: none; margin-top: 6px; }
+    @keyframes breathe { 50% { transform: scale(.94); opacity: .8; } }
   </style>
 </head>
 <body>
@@ -61,10 +66,12 @@
       var VALID = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec\?k=[0-9a-f]{16,}$/;
 
       // "…/#reset" forgets the saved link on this phone
-      if (location.hash === '#reset') { try { localStorage.removeItem(KEY); } catch (e) {} history.replaceState(null, '', location.pathname); }
+      var MODE = 'hub.mode'; // 'direct' once framing is known not to work on this device
+      function forget() { try { localStorage.removeItem(KEY); localStorage.removeItem(MODE); } catch (e) {} }
+      if (location.hash === '#reset') { forget(); history.replaceState(null, '', location.pathname); }
       window.addEventListener('hashchange', function () {
         if (location.hash !== '#reset') return;
-        try { localStorage.removeItem(KEY); } catch (e) {}
+        forget();
         location.replace(location.pathname);
       });
 
@@ -91,12 +98,38 @@
       };
 
       function open(url) {
+        var mode = null;
+        try { mode = localStorage.getItem(MODE); } catch (e) {}
+        if (mode === 'direct') return location.replace(url); // this device can't show the hub in a frame
+
+        // Show the hub inside this page. Some iPhone home-screen apps block that, so wait for the hub
+        // to say it loaded; if it doesn't, open it directly instead (and remember that for next time).
+        var loading = document.createElement('div');
+        loading.className = 'loading';
+        loading.innerHTML = '<img src="icon-180.png" alt=""><span>Opening your hub…</span>';
+        document.body.appendChild(loading);
+
         var f = document.createElement('iframe');
         f.id = 'frame';
+        f.className = 'waiting';
         f.src = url;
         f.setAttribute('allow', 'screen-wake-lock; clipboard-read; clipboard-write');
         f.setAttribute('referrerpolicy', 'no-referrer');
         document.body.appendChild(f);
+
+        var ready = false;
+        window.addEventListener('message', function (e) {
+          if (!e.data || e.data.type !== 'family-hub-ready') return;
+          if (!/(^https:\/\/[a-z0-9-]+\.googleusercontent\.com$)|(^https:\/\/script\.google\.com$)/.test(e.origin)) return;
+          ready = true;
+          f.classList.remove('waiting');
+          loading.remove();
+        });
+        setTimeout(function () {
+          if (ready) return;
+          try { localStorage.setItem(MODE, 'direct'); } catch (e) {}
+          location.replace(url);
+        }, 8000);
       }
     })();
   </script>
