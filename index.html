@@ -62,6 +62,11 @@
 
       // "…/#reset" forgets the saved link on this phone
       if (location.hash === '#reset') { try { localStorage.removeItem(KEY); } catch (e) {} history.replaceState(null, '', location.pathname); }
+      window.addEventListener('hashchange', function () {
+        if (location.hash !== '#reset') return;
+        try { localStorage.removeItem(KEY); } catch (e) {}
+        location.replace(location.pathname);
+      });
 
       var saved = null;
       try { saved = localStorage.getItem(KEY); } catch (e) {}
