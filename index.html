@@ -2826,7 +2826,8 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
           ({ post: 'standard', jsonp: 'compatibility mode' }[pref('transport')] || 'not checked yet') +
           ' · offline app ' + (navigator.serviceWorker && navigator.serviceWorker.controller ? 'on' : 'off') +
           (NET.lastError ? '<br><span style="color:var(--warn)">Last problem: ' + esc(NET.lastError) + '</span>' : '') + '</p>' +
-          '<button type="button" class="btn ghost" data-act="resetconn" style="padding-left:0">Reset connection settings</button>' : '') +
+          '<button type="button" class="btn ghost" data-act="resetconn" style="padding-left:0">Reset connection settings</button>' +
+          '<button type="button" class="btn ghost" data-act="conntest" style="padding-left:0">Run connection test</button>' : '') +
         '</div>' : '') +
       '<div class="actions"><button class="btn ghost" data-act="close">Close</button></div>';
 
@@ -2859,6 +2860,10 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
           return;
         }
         if (t.dataset.act === 'close') return closeSheet();
+        if (t.dataset.act === 'conntest') {
+          location.hash = '#test';
+          return location.reload();
+        }
         if (t.dataset.act === 'resetconn') {
           pref('transport', null);
           try { localStorage.removeItem('hub.nosw'); } catch (e) { /* ignore */ }
@@ -3102,6 +3107,7 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
 
   function start() {
     if (BOOT.needsSetup) return; // home-screen app with no family link yet: its setup screen is showing
+    if (BOOT.api && location.hash === '#test') return; // the connection test is showing instead
     // Tell the home-screen wrapper (if we're inside it) that the hub really loaded.
     try { if (window.top !== window) window.top.postMessage({ type: 'family-hub-ready' }, '*'); } catch (e) { /* not framed */ }
     applyTheme(pref('theme'));
@@ -3171,6 +3177,78 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
         function () { document.getElementById('setupLink').focus(); });
     };
   })();
+  // Connection test (Settings > Run connection test, or this page with #test on the end).
+  // Sends no family key and no personal data: it only checks which routes to Google get an answer.
+  (function () {
+    if (location.hash !== '#test') return;
+    var app = document.querySelector('.app'); if (app) app.hidden = true;
+    var setupEl = document.getElementById('setup'); if (setupEl) setupEl.hidden = true;
+    var box = document.createElement('div');
+    box.id = 'diag';
+    box.style.cssText = 'position:fixed;inset:0;z-index:200;overflow:auto;background:var(--bg);color:var(--ink);padding:calc(20px + env(safe-area-inset-top)) 20px 40px;font:15px/1.45 var(--sans)';
+    var exec = window.BOOT && window.BOOT.api;
+    var mode = navigator.standalone ? 'Home-screen app' : 'Browser tab';
+    box.innerHTML = '<h1 style="font:500 26px var(--serif);margin:0 0 6px">Connection test</h1>' +
+      '<p style="color:var(--muted);margin:0 0 4px">' + mode + ' &middot; ' + (navigator.onLine ? 'online' : 'offline') + '</p>' +
+      '<p style="color:var(--muted);margin:0 0 16px;font-size:12px;word-break:break-word">' + navigator.userAgent.replace(/[<>&]/g, '') + '</p>' +
+      '<ol id="diagList" style="padding-left:20px;margin:0"></ol>' +
+      '<p id="diagDone" style="margin-top:18px;color:var(--muted)">Running&hellip;</p>' +
+      '<div style="display:flex;gap:10px;margin-top:10px"><button class="btn soft" id="diagAgain" type="button">Run again</button>' +
+      '<button class="btn primary" id="diagBack" type="button">Back to the hub</button></div>';
+    document.body.appendChild(box);
+    document.getElementById('diagBack').onclick = function () { location.replace(location.pathname); };
+    document.getElementById('diagAgain').onclick = function () { location.reload(); };
+    var list = document.getElementById('diagList');
+
+    function row(name) {
+      var li = document.createElement('li'); li.style.margin = '0 0 10px';
+      li.innerHTML = '<b></b><br><span style="color:var(--muted)">testing&hellip;</span>';
+      li.firstChild.textContent = name; list.appendChild(li); return li.lastChild;
+    }
+    function timed(name, run) {
+      var out = row(name), t0 = Date.now();
+      var limit = new Promise(function (_, rej) { setTimeout(function () { rej(new Error('no answer within 10 s')); }, 10000); });
+      return Promise.race([run(), limit]).then(function (detail) {
+        out.style.color = 'var(--accent)'; out.textContent = 'OK in ' + (Date.now() - t0) + ' ms' + (detail ? ' (' + detail + ')' : '');
+      }, function (e) {
+        out.style.color = 'var(--warn)'; out.textContent = 'FAILED after ' + (Date.now() - t0) + ' ms: ' + ((e && e.message) || e);
+      });
+    }
+    function scriptLoad(src, wantCallback) {
+      return new Promise(function (res, rej) {
+        var cb = '__diag' + Math.floor(Math.random() * 1e9), s = document.createElement('script');
+        if (wantCallback) window[cb] = function (r) { res('answered: ' + (r && r.error ? r.error : 'ok')); };
+        s.onload = function () { if (!wantCallback) res('loaded'); else setTimeout(function () { rej(new Error('loaded, but no answer inside')); }, 1500); };
+        s.onerror = function () { rej(new Error('blocked or failed to load')); };
+        s.src = src + (wantCallback ? '&callback=' + cb : '');
+        document.head.appendChild(s);
+      });
+    }
+    var tests = [
+      ['1. A file from the app itself', function () { return fetch('manifest.webmanifest', { cache: 'no-store' }).then(function (r) { return 'HTTP ' + r.status; }); }],
+      ['2. Google Fonts (another Google server)', function () { return fetch('https://fonts.googleapis.com/css2?family=Inter&display=swap', { cache: 'no-store' }).then(function (r) { return 'HTTP ' + r.status; }); }],
+      ['3. Google data server, first step only', function () {
+        if (!exec) throw new Error('no family link saved on this device yet');
+        return fetch(exec, { method: 'POST', redirect: 'manual', body: '{}', headers: { 'Content-Type': 'text/plain' } }).then(function (r) { return r.type + ' ' + r.status; });
+      }],
+      ['4. Google data server, standard route', function () {
+        if (!exec) throw new Error('no family link saved on this device yet');
+        return fetch(exec, { method: 'POST', redirect: 'follow', body: '{"fn":"ping"}', headers: { 'Content-Type': 'text/plain' } })
+          .then(function (r) { return r.text().then(function (t) { return 'HTTP ' + r.status + ', ' + t.slice(0, 40).replace(/[<>&]/g, ''); }); });
+      }],
+      ['5. Google data server, compatibility route', function () {
+        if (!exec) throw new Error('no family link saved on this device yet');
+        return scriptLoad(exec + '?fn=ping&k=test&args=%5B%5D', true);
+      }],
+      ['6. Google data server, plain page load', function () {
+        if (!exec) throw new Error('no family link saved on this device yet');
+        return fetch(exec + '?fn=ping&k=test&callback=x', { mode: 'no-cors' }).then(function (r) { return r.type; });
+      }]
+    ];
+    tests.reduce(function (p, t) { return p.then(function () { return timed(t[0], t[1]); }); }, Promise.resolve())
+      .then(function () { document.getElementById('diagDone').textContent = 'Done. Take a screenshot of this screen.'; });
+  })();
+
   // the offline helper, unless this device had to switch it off (see tryWithoutOfflineHelper in App.html)
   var noSw = false; try { noSw = !!localStorage.getItem('hub.nosw'); } catch (e) {}
   if ('serviceWorker' in navigator && !noSw) navigator.serviceWorker.register('sw.js').catch(function () {});
