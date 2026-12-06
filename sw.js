@@ -1,6 +1,6 @@
 // Keeps the app itself on the phone so it opens even with no signal.
 // Only the app's own files (and fonts / recipe photos) are cached — never data requests to Google.
-var CACHE = 'hub-20261206142350';
+var CACHE = 'hub-20261206143718';
 var SHELL = ['./', './index.html', './icon-180.png', './icon-512.png', './manifest.webmanifest'];
 
 self.addEventListener('install', function (e) {

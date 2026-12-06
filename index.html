@@ -927,24 +927,88 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
   /** Calls a server function in Code.gs (or the mock in preview). */
   function call(name) {
     var args = Array.prototype.slice.call(arguments, 1);
-    if (BOOT.api) { // home-screen app on GitHub Pages: ask Google's data connection directly
-      return fetch(BOOT.api, {
-        method: 'POST', redirect: 'follow',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // "simple" request: no CORS pre-check
-        body: JSON.stringify({ k: BOOT.key, fn: name, args: args })
-      }).then(function (r) {
-        if (!r.ok) throw new Error('NetworkError: HTTP ' + r.status);
-        return r.json();
-      }, function () { throw new Error('NetworkError: Connection failure'); }).then(function (res) {
-        if (!res.ok) throw new Error(res.error || 'Something went wrong');
-        return res.result;
-      });
-    }
+    if (BOOT.api) return apiCall(name, args); // home-screen app on GitHub Pages
     return new Promise(function (resolve, reject) {
       if (BOOT.mock) { window.MockServer.call(name, args).then(resolve, reject); return; }
       var runner = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
       runner[name].apply(runner, [BOOT.key].concat(args));
     });
+  }
+
+  /* ======================================== home-screen app: data connection */
+  // Two routes to the same actions in Code.gs:
+  //  - "standard": a POST read back with fetch (any size; photos and card scans need it)
+  //  - "compatibility": a GET loaded as a <script> (JSONP), for phones that block the standard route
+  // Each device remembers which works. Only read-only actions are ever retried on the other route,
+  // so a save can never be sent twice.
+  var READ_ONLY = { getBootstrap: 1, getLists: 1, getEvents: 1, getKitchen: 1 };
+  var JSONP_MAX = 3500; // longer requests can't fit in a URL
+  var NET = { lastError: '' };
+
+  function apiPost(name, args) {
+    return fetch(BOOT.api, {
+      method: 'POST', redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // "simple" request: no CORS pre-check
+      body: JSON.stringify({ k: BOOT.key, fn: name, args: args })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('NetworkError: HTTP ' + r.status);
+      return r.json();
+    }, function (e) { throw new Error('NetworkError: ' + ((e && e.message) || 'connection failure')); }).then(unwrap);
+  }
+
+  function apiJsonp(name, args) {
+    return new Promise(function (resolve, reject) {
+      var cb = '__fh' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
+      var s = document.createElement('script');
+      var timer = setTimeout(function () { cleanup(); reject(new Error('NetworkError: timed out')); }, 30000);
+      function cleanup() { clearTimeout(timer); try { delete window[cb]; } catch (e) { window[cb] = undefined; } s.remove(); }
+      window[cb] = function (res) { cleanup(); try { resolve(unwrap(res)); } catch (e) { reject(e); } };
+      s.onerror = function () { cleanup(); reject(new Error('NetworkError: compatibility route failed to load')); };
+      s.src = BOOT.api + '?fn=' + encodeURIComponent(name) + '&k=' + encodeURIComponent(BOOT.key) +
+        '&args=' + encodeURIComponent(JSON.stringify(args)) + '&callback=' + cb;
+      document.head.appendChild(s);
+    });
+  }
+
+  function unwrap(res) {
+    if (!res || !res.ok) throw new Error((res && res.error) || 'Something went wrong');
+    return res.result;
+  }
+
+  function apiCall(name, args) {
+    var mode = pref('transport');                     // 'post' | 'jsonp' | null (not known yet)
+    var small = JSON.stringify(args).length <= JSONP_MAX;
+    if (mode === 'jsonp' && small) return apiJsonp(name, args);
+    return apiPost(name, args).then(function (r) {
+      if (!mode) pref('transport', 'post');
+      return r;
+    }, function (err) {
+      NET.lastError = 'Standard (' + name + '): ' + err.message;
+      if (navigator.onLine && isNetErr(err) && small && READ_ONLY[name] && mode !== 'post') {
+        return apiJsonp(name, args).then(function (r) {
+          pref('transport', 'jsonp');
+          NET.lastError = '';
+          return r;
+        }, function (err2) {
+          NET.lastError += ' · Compatibility: ' + err2.message;
+          throw err;
+        });
+      }
+      if (!small && mode === 'jsonp' && isNetErr(err)) {
+        throw new Error('This phone’s home-screen app can’t send something this large (like a photo). Try it from Safari instead.');
+      }
+      throw err;
+    });
+  }
+
+  /** Last resort when nothing gets through while online: switch off the offline helper on this device, once. */
+  function tryWithoutOfflineHelper() {
+    if (!BOOT.api || !navigator.onLine || !navigator.serviceWorker || !navigator.serviceWorker.controller) return false;
+    try { if (localStorage.getItem('hub.nosw')) return false; localStorage.setItem('hub.nosw', '1'); } catch (e) { return false; }
+    navigator.serviceWorker.getRegistrations().then(function (regs) {
+      return Promise.all(regs.map(function (r) { return r.unregister(); }));
+    }).then(function () { location.reload(); }, function () { location.reload(); });
+    return true;
   }
 
   /* ================================================================= dates */
@@ -1018,12 +1082,15 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
   function isNetErr(err) {
     return !navigator.onLine || /network|connection|http 0|failed to fetch|timed? ?out|offline/i.test(String(err && (err.message || err)));
   }
+  var lastFailToast = 0;
   function fail(err) {
     console.error(err);
     S.failed = true;
     renderSync();
-    if (isNetErr(err)) return; // no signal: the status line says so; don't nag with toasts
-    toast('Couldn’t reach Google — ' + ((err && err.message) || 'please try again'), 4200, true);
+    if (!navigator.onLine) return; // truly no signal: the status line says so; don't nag with toasts
+    if (isNetErr(err) && Date.now() - lastFailToast < 60000) return; // at most one connection toast a minute
+    lastFailToast = Date.now();
+    toast('Couldn’t reach your hub — ' + ((err && err.message) || 'please try again'), 6000, true);
   }
   function softFail(err) { // for actions where the message itself is useful (e.g. import)
     console.error(err);
@@ -2736,7 +2803,12 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
       (BOOT.shareUrl ?
         '<hr class="sep"><div class="field"><span class="lbl">Family link</span><div class="share">' + esc(BOOT.shareUrl) + '</div>' +
         '<p class="hint">Open this on the tablet and on family phones. Anyone with it can see and edit the calendar, lists and recipes, so share it only with family.</p>' +
-        (BOOT.api ? '<button type="button" class="btn ghost" data-act="relink" style="margin-top:8px;padding-left:0">Use a different link on this device</button>' : '') +
+        (BOOT.api ? '<button type="button" class="btn ghost" data-act="relink" style="margin-top:8px;padding-left:0">Use a different link on this device</button>' +
+          '<p class="hint" style="margin-top:14px"><b>Connection on this device:</b> ' +
+          ({ post: 'standard', jsonp: 'compatibility mode' }[pref('transport')] || 'not checked yet') +
+          ' · offline app ' + (navigator.serviceWorker && navigator.serviceWorker.controller ? 'on' : 'off') +
+          (NET.lastError ? '<br><span style="color:var(--warn)">Last problem: ' + esc(NET.lastError) + '</span>' : '') + '</p>' +
+          '<button type="button" class="btn ghost" data-act="resetconn" style="padding-left:0">Reset connection settings</button>' : '') +
         '</div>' : '') +
       '<div class="actions"><button class="btn ghost" data-act="close">Close</button></div>';
 
@@ -2769,6 +2841,11 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
           return;
         }
         if (t.dataset.act === 'close') return closeSheet();
+        if (t.dataset.act === 'resetconn') {
+          pref('transport', null);
+          try { localStorage.removeItem('hub.nosw'); } catch (e) { /* ignore */ }
+          return location.reload();
+        }
         if (t.dataset.act === 'relink') {
           return confirmSheet('Use a different link?', 'This device will forget its family link and ask for one again. Nothing in the hub is changed.', 'Forget link', function () {
             try { localStorage.removeItem('hub.link'); } catch (e) { /* ignore */ }
@@ -2998,6 +3075,8 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
       setInterval(loop, 20000);
       if (queue().length) flushQueue();
     }, function (err) {
+      // Online but nothing gets through on either route: retry once without the offline helper.
+      if (isNetErr(err) && tryWithoutOfflineHelper()) return;
       fail(err);
       setTimeout(boot, 30000);
     });
@@ -3074,7 +3153,9 @@ details.raw pre { white-space: pre-wrap; font-family: ui-monospace, Menlo, monos
         function () { document.getElementById('setupLink').focus(); });
     };
   })();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+  // the offline helper, unless this device had to switch it off (see tryWithoutOfflineHelper in App.html)
+  var noSw = false; try { noSw = !!localStorage.getItem('hub.nosw'); } catch (e) {}
+  if ('serviceWorker' in navigator && !noSw) navigator.serviceWorker.register('sw.js').catch(function () {});
 </script>
 </body>
 </html>
