@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- keep this page out of search engines -->
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <title>Hub</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Family Hub">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#f4ede1">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="icon" href="icon-180.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <style>
+    html, body { margin: 0; height: 100%; background: #f4ede1; }
+    body { font-family: -apple-system, "SF Pro Text", Roboto, "Segoe UI", sans-serif; color: #2a241d; -webkit-text-size-adjust: 100%; }
+    #frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; padding-top: env(safe-area-inset-top); box-sizing: border-box; background: #f4ede1; }
+    .setup { min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 32px 22px; box-sizing: border-box; }
+    .box { width: 100%; max-width: 420px; }
+    .box img { width: 72px; height: 72px; border-radius: 18px; box-shadow: 0 8px 24px -10px rgba(40,25,10,.4); }
+    h1 { font-family: Georgia, serif; font-weight: 500; font-size: 30px; letter-spacing: -.5px; margin: 18px 0 8px; }
+    p { color: #6f655b; line-height: 1.5; margin: 0 0 18px; font-size: 16px; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 96px; border: 1px solid #e5dac8; border-radius: 14px; background: #fffcf6;
+      padding: 12px 14px; font: 16px/1.4 ui-monospace, Menlo, monospace; color: #2a241d; resize: none; outline: none; }
+    textarea:focus { border-color: #2b6a58; box-shadow: 0 0 0 3px #e3eee8; }
+    .row { display: flex; gap: 10px; margin-top: 12px; }
+    button { flex: 1; height: 50px; border-radius: 999px; border: 0; font: 600 16px -apple-system, Roboto, sans-serif; }
+    .primary { background: #2a241d; color: #fdf9f2; }
+    .ghost { background: #ece3d5; color: #2a241d; }
+    .err { color: #c1513a; font-size: 14px; min-height: 20px; margin-top: 10px; }
+    .fine { font-size: 13px; color: #8b8073; margin-top: 18px; }
+  </style>
+</head>
+<body>
+  <!--
+    Family Hub home-screen wrapper.
+    This page holds NO personal data and NO link: the family link is typed in once on each phone
+    and stored only on that phone (localStorage). The hub itself loads directly from Google.
+  -->
+  <div class="setup" id="setup" hidden>
+    <div class="box">
+      <img src="icon-180.png" alt="">
+      <h1>Connect your hub</h1>
+      <p>Paste your family link once. It’s saved only on this phone.</p>
+      <textarea id="link" placeholder="https://script.google.com/macros/s/…/exec?k=…" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="ghost" id="paste" type="button">Paste</button>
+        <button class="primary" id="save" type="button">Open hub</button>
+      </div>
+      <div class="err" id="err"></div>
+      <p class="fine">Tip: add this page to your Home Screen first (Share → Add to Home Screen), then open it from there and paste the link.</p>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var KEY = 'hub.link';
+      var VALID = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec\?k=[0-9a-f]{16,}$/;
+
+      // "…/#reset" forgets the saved link on this phone
+      if (location.hash === '#reset') { try { localStorage.removeItem(KEY); } catch (e) {} history.replaceState(null, '', location.pathname); }
+
+      var saved = null;
+      try { saved = localStorage.getItem(KEY); } catch (e) {}
+      if (saved && VALID.test(saved)) return open(saved);
+      document.getElementById('setup').hidden = false;
+
+      function tryLink(v) {
+        v = String(v || '').trim();
+        if (!VALID.test(v)) {
+          document.getElementById('err').textContent = 'That doesn’t look like the family link. It starts with https://script.google.com/macros/s/ and ends with ?k= and a code.';
+          return;
+        }
+        try { localStorage.setItem(KEY, v); } catch (e) {}
+        document.getElementById('setup').hidden = true;
+        open(v);
+      }
+      document.getElementById('save').onclick = function () { tryLink(document.getElementById('link').value); };
+      document.getElementById('paste').onclick = function () {
+        if (!navigator.clipboard || !navigator.clipboard.readText) { document.getElementById('link').focus(); return; }
+        navigator.clipboard.readText().then(function (t) { document.getElementById('link').value = t; tryLink(t); },
+          function () { document.getElementById('link').focus(); });
+      };
+
+      function open(url) {
+        var f = document.createElement('iframe');
+        f.id = 'frame';
+        f.src = url;
+        f.setAttribute('allow', 'screen-wake-lock; clipboard-read; clipboard-write');
+        f.setAttribute('referrerpolicy', 'no-referrer');
+        document.body.appendChild(f);
+      }
+    })();
+  </script>
+</body>
+</html>
